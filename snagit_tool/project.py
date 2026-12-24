@@ -11,6 +11,7 @@ Die Datei ist ein ZIP-Archiv mit drei Teilen:
 import json
 import os
 import zipfile
+import zlib
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -199,9 +200,18 @@ def save_project(path: Path, project: Project) -> None:
         raise
 
 
+def _read_part(archive: zipfile.ZipFile, name: str) -> bytes:
+    """Liest einen Teil des Archivs. `KeyError`, wenn er fehlt, `ProjectError`, wenn er defekt ist."""
+    try:
+        return archive.read(name)
+    # RuntimeError: verschlüsselt, NotImplementedError (Unterklasse): unbekannte Kompression.
+    except (zipfile.BadZipFile, zlib.error, EOFError, OSError, RuntimeError) as error:
+        raise ProjectError(f"Die Projektdatei ist beschädigt ({name} nicht lesbar).") from error
+
+
 def _read_manifest(archive: zipfile.ZipFile) -> dict:
     try:
-        manifest = json.loads(archive.read(MANIFEST).decode("utf-8"))
+        manifest = json.loads(_read_part(archive, MANIFEST).decode("utf-8"))
     except KeyError as error:
         raise ProjectError("Das ist keine SnagitTool-Projektdatei (project.json fehlt).") from error
     except (ValueError, UnicodeDecodeError) as error:
@@ -239,12 +249,14 @@ def load_project(path: Path) -> Project:
         if not 0 < scale <= MAX_SCALE:  # auch NaN und Infinity fallen hier durch
             raise ProjectError("Die Projektdatei enthält eine ungültige Bildskalierung.")
         try:
-            image = image_from_png(archive.read(IMAGE))
+            image = image_from_png(_read_part(archive, IMAGE))
             raw_annotations = manifest.get("annotations", [])
             if len(raw_annotations) > MAX_ANNOTATIONS:
                 raise ValueError(f"mehr als {MAX_ANNOTATIONS} Zeichnungen")
             annotations = [annotation_from_dict(d) for d in raw_annotations]
             effects_data = manifest.get("effects", {})
+            if not isinstance(effects_data, dict):
+                raise ValueError("Effekte")
         except KeyError as error:
             raise ProjectError(f"Die Projektdatei ist unvollständig ({error}).") from error
         except (TypeError, ValueError, OverflowError) as error:
@@ -265,8 +277,8 @@ def read_thumbnail(path: Path) -> QImage:
     """Vorschau aus der Projektdatei; leeres Bild, wenn sie nicht lesbar ist."""
     try:
         with zipfile.ZipFile(path) as archive:
-            return QImage.fromData(archive.read(THUMB), "PNG")
-    except (zipfile.BadZipFile, KeyError, OSError):
+            return QImage.fromData(_read_part(archive, THUMB), "PNG")
+    except (ProjectError, zipfile.BadZipFile, KeyError, OSError):
         return QImage()
 
 

@@ -256,7 +256,7 @@ class LibraryWindow(QMainWindow):
         answer = QMessageBox.question(
             self,
             "Löschen",
-            f"{len(paths)} Aufnahme(n) dauerhaft löschen?\nDas kann nicht rückgängig gemacht werden.",
+            f"{len(paths)} Aufnahme(n) in den Papierkorb verschieben?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -264,11 +264,11 @@ class LibraryWindow(QMainWindow):
             failed = self.delete_paths(paths)
             if failed:
                 QMessageBox.warning(
-                    self, "Fehler", "Nicht gelöscht:\n" + "\n".join(failed)
+                    self, "Fehler", "Nicht in den Papierkorb verschoben:\n" + "\n".join(failed)
                 )
 
     def delete_paths(self, paths: list[Path]) -> list[str]:
-        """Löscht Aufnahmen ohne Rückfrage. Gibt die Namen zurück, die nicht gelöscht wurden."""
+        """Verschiebt Aufnahmen ohne Rückfrage in den Papierkorb. Gibt die Namen zurück, bei denen es nicht ging."""
         failed = []
         for path in paths:
             try:

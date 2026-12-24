@@ -118,7 +118,10 @@ def test_ordinary_keys_pass_through_untouched(listener):
 def test_combinations_with_modifiers_are_left_to_windows(listener, monkeypatch):
     monkeypatch.setattr(hotkeys, "modifier_held", lambda: True)  # zum Beispiel Alt+Druck
 
-    assert _press(listener, VK_PRINT) == "ignoriert"
+    # Nicht blockiert, und pynput sieht die Taste: sonst ginge ein eigenes Strg+Druck nicht.
+    assert _press(listener, VK_PRINT) == "passiert"
+    monkeypatch.setattr(hotkeys, "modifier_held", lambda: False)  # Alt zuerst losgelassen
+    assert _press(listener, VK_PRINT, WM_KEYUP) == "passiert"
 
     assert listener.fired == [] and listener._listener.suppressed == 0
 
@@ -126,13 +129,12 @@ def test_combinations_with_modifiers_are_left_to_windows(listener, monkeypatch):
 def test_a_modifier_pressed_later_does_not_leave_the_key_stuck(listener, monkeypatch):
     _press(listener, VK_PRINT)  # ohne Zusatztaste: ausgelöst
     monkeypatch.setattr(hotkeys, "modifier_held", lambda: True)
-    _press(listener, VK_PRINT, WM_KEYUP)  # Loslassen mit Alt: gehört Windows
+    assert _press(listener, VK_PRINT) == "blockiert"  # Dauerfeuer: gehört weiter zum ersten Druck
+    assert _press(listener, VK_PRINT, WM_KEYUP) == "blockiert"  # Windows sah auch das Drücken nicht
     monkeypatch.setattr(hotkeys, "modifier_held", lambda: False)
+    assert listener.fired == ["capture"]
 
-    assert _press(listener, VK_PRINT) == "blockiert"  # noch als gedrückt gemerkt: kein Doppelauslösen
-
-    _press(listener, VK_PRINT, WM_KEYUP)
-    _press(listener, VK_PRINT)
+    _press(listener, VK_PRINT)  # der nächste Druck löst sofort wieder aus
     assert listener.fired == ["capture", "capture"]
 
 
@@ -169,9 +171,12 @@ def test_start_hands_the_filter_to_pynput(qapp, monkeypatch):
             seen["stopped"] = True
 
     monkeypatch.setattr(hotkeys.keyboard, "GlobalHotKeys", FakeGlobal)
-    listener = HotkeyListener({"<print_screen>": "capture"})
+    listener = HotkeyListener({"<print_screen>": "capture", "<ctrl>+<print_screen>": "region"})
 
     listener.start()
+
+    # Druck allein löst nur der Filter aus, sonst käme bei Strg+Druck beides.
+    assert list(seen["mapping"]) == ["<ctrl>+<print_screen>"]
 
     assert seen["started"] and seen["kwargs"]["win32_event_filter"] == listener._event_filter
 

@@ -157,8 +157,12 @@ class SnagitTool(QObject):
     def request_quit(self) -> bool:
         """Beendet das Programm, fragt aber vorher bei Editoren mit ungespeicherten Änderungen.
 
-        Bricht der Anwender bei einem Editor ab, bleibt alles offen. True, wenn beendet wird.
+        Bricht der Anwender bei einem Editor ab, läuft das Programm weiter. True, wenn beendet wird.
         """
+        # Während einer Aufnahme (Countdown) sind die Editoren ausgeblendet. Erst zurückholen,
+        # sonst gingen ihre ungespeicherten Änderungen ohne Nachfrage verloren.
+        if self._busy:
+            self._abort_session()
         for editor in list(self._editors):
             if editor.isVisible() and not editor.close():
                 log.info("Beenden abgebrochen: %s hat ungespeicherte Änderungen", editor.windowTitle())
@@ -310,13 +314,9 @@ class SnagitTool(QObject):
         return time.monotonic() - self._busy_since > STALE_SESSION_SECONDS and not waiting
 
     def _cancel_countdown(self) -> None:
-        countdown, self._countdown = self._countdown, None
-        if countdown is not None:
-            countdown.cancel()
-            countdown.deleteLater()
         log.info("Aufnahme während des Countdowns abgebrochen")
         self._tray.showMessage("SnagitTool", "Aufnahme abgebrochen.")
-        self._end_session()
+        self._abort_session()
 
     def _blocked_by_dialog(self, mode: str) -> bool:
         """Ist ein modaler Dialog des Programms offen? Dann darf keine Aufnahme starten.
@@ -523,6 +523,17 @@ class SnagitTool(QObject):
             except RuntimeError:  # inzwischen geschlossen und freigegeben (etwa die Bibliothek)
                 log.warning("Ausgeblendetes Fenster war bereits geschlossen")
         self._hidden_windows = []
+
+    def _abort_session(self) -> None:
+        """Bricht eine laufende Aufnahme ab, ohne etwas aufzunehmen."""
+        countdown, self._countdown = self._countdown, None
+        if countdown is not None:
+            countdown.cancel()
+            countdown.deleteLater()
+        overlay, self._overlay = self._overlay, None
+        if overlay is not None:
+            overlay.close()
+        self._end_session()
 
     def _end_session(self) -> None:
         log.info("Aufnahme beendet")

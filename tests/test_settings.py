@@ -666,9 +666,9 @@ def test_hotkey_listener_set_bindings_filters_invalid_and_restarts(monkeypatch):
     assert started == []
 
     listener.start()
-    listener.set_bindings({"<f10>": "library", "<kaputt>": "x"})
+    listener.set_bindings({"<ctrl>+<f10>": "library", "<kaputt>": "x"})
 
-    assert list(started[-1]) == ["<f10>"]
+    assert list(started[-1]) == ["<ctrl>+<f10>"]
 
 
 # --- Nachfrage beim Schließen als Einstellung ------------------------------------------------

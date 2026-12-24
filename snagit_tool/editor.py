@@ -1,5 +1,6 @@
 import json
 import math
+import time
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -113,6 +114,8 @@ BUTTON_BLUE_OUTLINE = (
 )
 SHADOW_OFFSET = QPoint(3, 3)
 ERASER_FACTOR = 3  # Radierbreite = Strichstärke × dieser Faktor
+# Ändert man eine Eigenschaft so schnell hintereinander, ist das nur ein Schritt für Rückgängig.
+MERGE_SECONDS = 1.0
 PASTE_OFFSET = 16  # so weit liegt ein eingefügtes Element neben dem Original
 CLIPBOARD_MIME = "application/x-snagittool-elements"
 PEN_MIN_STEP = 1.5
@@ -127,6 +130,10 @@ QUICK_COLORS = (
 
 
 BOX_TOOLS = (Tool.RECTANGLE, Tool.ELLIPSE, Tool.HIGHLIGHT, Tool.BLUR, Tool.MAGNIFY, Tool.CALLOUT)
+
+# Mit Kantenglättung gezeichnet. Rechteckige Elemente nicht: deren Kanten liegen genau auf dem
+# Pixelraster und würden bei ungerader Strichstärke nur verwaschen.
+SMOOTH_TOOLS = (Tool.PEN, Tool.ARROW, Tool.LINE, Tool.ELLIPSE, Tool.CALLOUT, Tool.STEP)
 
 TOOL_GLYPHS = {
     Tool.SELECT: "↖",
@@ -463,7 +470,21 @@ def _draw_callout(painter: QPainter, a: Annotation) -> None:
     painter.setBrush(Qt.BrushStyle.NoBrush)
 
 
+def _patch_target(a: Annotation, rect: QRect) -> QRectF:
+    """Wohin der Bildausschnitt gehört: der Teil von `rect`, den er bedeckt."""
+    area = a.patch_area
+    if area is None:
+        return QRectF(rect)
+    return QRectF(
+        rect.x() + area.x() * rect.width(),
+        rect.y() + area.y() * rect.height(),
+        area.width() * rect.width(),
+        area.height() * rect.height(),
+    )
+
+
 def _draw_shape(painter: QPainter, a: Annotation) -> None:
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, a.tool in SMOOTH_TOOLS)
     rect = QRect(a.start, a.end).normalized()
     if a.tool is Tool.ARROW:
         _draw_arrow(painter, a)
@@ -499,7 +520,8 @@ def _draw_shape(painter: QPainter, a: Annotation) -> None:
         painter.setBrush(Qt.BrushStyle.NoBrush)
     elif a.tool is Tool.BLUR:
         if a.patch is not None:
-            painter.drawImage(QRectF(rect), a.patch)
+            if not a.patch.isNull():  # leer: liegt ganz außerhalb des Bildes
+                painter.drawImage(_patch_target(a, rect), a.patch)
         else:
             pen = QPen(QColor("white"))
             pen.setStyle(Qt.PenStyle.DashLine)
@@ -516,6 +538,7 @@ def _draw_shape(painter: QPainter, a: Annotation) -> None:
         _draw_callout(painter, a)
     elif a.tool is Tool.STEP:
         _draw_step(painter, a)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
 
 
 def draw_annotation(painter: QPainter, a: Annotation) -> None:
@@ -649,6 +672,8 @@ class Canvas(QWidget):
         self.effects = effects or Effects()
         self._undo: list[State] = []
         self._redo: list[State] = []
+        # Letzte Eigenschaftsänderung (Name, Element, Zeitpunkt), um schnelle Folgen zusammenzufassen
+        self._last_change: tuple[str, Annotation, float] | None = None
         self._draft: Annotation | None = None
         self._drag_last: QPoint | None = None
         self._drag_handle: str | None = None
@@ -670,6 +695,7 @@ class Canvas(QWidget):
     @selected.setter
     def selected(self, value: Annotation | None) -> None:
         self._selected = value
+        self._last_change = None
         self.selection_changed.emit(value)
 
     def logical_size(self) -> QSize:
@@ -746,7 +772,27 @@ class Canvas(QWidget):
         while len(self._undo) > 1 and self._history_bytes() > HISTORY_IMAGE_BUDGET:
             del self._undo[0]
 
+    def _commit_change(self, name: str, target: Annotation) -> None:
+        """Verlaufseintrag vor dem Ändern einer Eigenschaft von `target`.
+
+        Mehrere schnelle Änderungen derselben Eigenschaft (Pfeiltasten oder Mausrad im
+        Zahlenfeld) ergeben zusammen einen Schritt, sonst wäre der Verlauf sofort voll.
+        """
+        now = time.monotonic()
+        last = self._last_change
+        if (
+            last is not None
+            and last[0] == name
+            and last[1] is target
+            and now - last[2] <= MERGE_SECONDS
+        ):
+            self.mark_changed()  # der Zustand davor steht schon im Verlauf
+        else:
+            self._commit(self._state())
+        self._last_change = (name, target, now)
+
     def _commit(self, state: State) -> None:
+        self._last_change = None
         self.revision += 1
         self._undo.append(state)
         if len(self._undo) > MAX_HISTORY:
@@ -790,7 +836,7 @@ class Canvas(QWidget):
     def set_color(self, color: QColor) -> None:
         self.commit_edit()
         self.color = QColor(color)
-        if self._selected is not None:
+        if self._selected is not None and self._selected.color != self.color:
             self._commit(self._state())
             self._selected.color = QColor(color)
             self.update()
@@ -798,15 +844,15 @@ class Canvas(QWidget):
     def set_stroke(self, value: int) -> None:
         self.commit_edit()
         self.stroke = value
-        if self._selected is not None:
-            self._commit(self._state())
+        if self._selected is not None and self._selected.stroke != value:
+            self._commit_change("stroke", self._selected)
             self._selected.stroke = value
             self.update()
 
     def set_shadow(self, value: bool) -> None:
         self.commit_edit()
         self.shadow = value
-        if self._selected is not None:
+        if self._selected is not None and self._selected.shadow != value:
             self._commit(self._state())
             self._selected.shadow = value
             self.update()
@@ -821,7 +867,7 @@ class Canvas(QWidget):
         self.font_size = value
         target = self._selected_text()
         if target is not None and font_size_of(target) != value:
-            self._commit(self._state())
+            self._commit_change("font_size", target)
             target.font_size = value
             self.update()
 
@@ -1308,7 +1354,7 @@ class Canvas(QWidget):
         self.magnify_factor = value
         target = self._selected
         if target is not None and target.tool is Tool.MAGNIFY and target.factor != value:
-            self._commit(self._state())
+            self._commit_change("factor", target)
             target.factor = value
             update_patch(self._capture, target)
             self.update()

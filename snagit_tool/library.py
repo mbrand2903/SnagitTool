@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QFile, QSize, Qt
 from PySide6.QtGui import QImage, QImageReader
 
 from .project import SUFFIX as PROJECT_SUFFIX
@@ -120,11 +120,21 @@ def is_inside(path: Path, folder: Path) -> bool:
     return resolved != root and resolved.is_relative_to(root)
 
 
+def move_to_trash(path: Path) -> None:
+    """Verschiebt eine Datei in den Papierkorb. `OSError`, wenn das nicht geht."""
+    file = QFile(str(path))
+    if not file.moveToTrash():
+        raise OSError(f"Nicht in den Papierkorb verschoben: {file.errorString()}")
+
+
 def delete_file(path: Path, folder: Path) -> None:
-    """Löscht eine Aufnahme dauerhaft, aber nur innerhalb der Bibliothek."""
+    """Verschiebt eine Aufnahme in den Papierkorb, aber nur innerhalb der Bibliothek.
+
+    Geht das nicht, bleibt die Datei liegen; endgültig gelöscht wird hier nichts.
+    """
     if not is_inside(path, folder) or path.suffix.lower() not in IMAGE_SUFFIXES:
         raise ValueError(f"Kein Bibliothekseintrag: {path}")
-    path.unlink()
+    move_to_trash(path)
 
 
 def image_size(path: Path) -> QSize:

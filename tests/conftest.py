@@ -7,7 +7,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from snagit_tool import config  # noqa: E402
+from snagit_tool import config, library  # noqa: E402
 
 
 @pytest.fixture(scope="session")
@@ -34,6 +34,19 @@ def _no_unhandled_exceptions(qapp):
     finally:
         sys.excepthook = original
     assert not errors, "Unbehandelte Fehler in Qt-Callbacks:\n\n" + "\n\n".join(errors[:5])
+
+
+@pytest.fixture(autouse=True)
+def trashed(monkeypatch):
+    """Tests legen nichts in den echten Papierkorb. Liefert die Liste der „gelöschten" Dateien."""
+    paths = []
+
+    def fake(path):
+        path.unlink()
+        paths.append(path)
+
+    monkeypatch.setattr(library, "move_to_trash", fake)
+    return paths
 
 
 @pytest.fixture(autouse=True)

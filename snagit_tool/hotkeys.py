@@ -67,9 +67,12 @@ class HotkeyListener(QObject):
         self._listener: keyboard.GlobalHotKeys | None = None
 
     def start(self) -> None:
+        # Einzeltasten löst der Filter aus. Bei pynput angemeldet, würde Druck auch bei Strg+Druck
+        # auslösen, denn pynput achtet nicht auf zusätzlich gehaltene Tasten.
         mapping = {
             combo: partial(self.triggered.emit, action)
             for combo, action in self._bindings.items()
+            if not standalone_keys({combo: action})
         }
         self._listener = keyboard.GlobalHotKeys(mapping, win32_event_filter=self._event_filter)
         self._listener.daemon = True
@@ -96,19 +99,25 @@ class HotkeyListener(QObject):
         Einzeltasten wie Druck löst dieser Filter selbst aus und blockiert sie dann für
         Windows und alle anderen Programme. Ginge das über pynputs Rückruf, sähe dieser
         die blockierte Taste nicht mehr. Mit Strg, Alt, Umschalt oder Windows-Taste bleibt
-        die Taste bei Windows (zum Beispiel Alt+Druck, Win+Druck).
+        die Taste bei Windows (zum Beispiel Alt+Druck, Win+Druck) und geht auch an pynput,
+        damit eigene Kombinationen wie Strg+Druck funktionieren.
+
+        Das Loslassen gehört immer zum Drücken: Wurde das Drücken blockiert, dann auch das
+        Loslassen, egal welche Zusatztasten inzwischen gehalten werden.
         """
         action = self._standalone.get(data.vkCode)
         if action is None:
             return True  # normale Taste: pynput behandelt sie wie bisher
-        if modifier_held():
-            return False  # gehört nicht uns: weder auslösen noch blockieren
         if msg in _DOWN_MESSAGES:
             if data.vkCode not in self._held:  # Dauerfeuer beim Halten löst nur einmal aus
+                if modifier_held():
+                    return True  # gehört nicht uns: weder auslösen noch blockieren
                 self._held.add(data.vkCode)
                 self.triggered.emit(action)
-        else:
+        elif data.vkCode in self._held:
             self._held.discard(data.vkCode)
+        else:
+            return True  # das Drücken haben wir durchgelassen, also auch das Loslassen
         if self._listener is not None:
             self._listener.suppress_event()  # Windows sieht diese Taste nicht mehr
         return False

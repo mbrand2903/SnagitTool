@@ -6,7 +6,7 @@ Der Editor zeichnet sie, `project.py` speichert und lädt sie.
 from dataclasses import dataclass, field
 from enum import Enum
 
-from PySide6.QtCore import QPoint, QRect, QSize, Qt
+from PySide6.QtCore import QPoint, QRect, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QImage, QPainter
 
 BLUR_FACTOR = 12
@@ -63,6 +63,9 @@ class Annotation:
     end: QPoint
     text: str = ""
     patch: QImage | None = None
+    # Welchen Teil des Rechtecks `patch` bedeckt, als Anteile von 0 bis 1. Ragt eine Unschärfe
+    # über den Bildrand, ist das nur der Teil im Bild; None = das ganze Rechteck.
+    patch_area: QRectF | None = None
     shadow: bool = False
     points: list[QPoint] = field(default_factory=list)
     font_size: int = 0  # Punkt; 0 = aus der Strichstärke abgeleitet (ältere Elemente)
@@ -122,19 +125,43 @@ def update_patch(capture: Capture, a: Annotation) -> None:
     rect = QRect(a.start, a.end).normalized()
     if a.tool is Tool.BLUR:
         a.patch = make_blur_patch(capture, rect)
+        a.patch_area = _blur_area(capture, rect)
     elif a.tool is Tool.MAGNIFY:
         a.patch = make_magnify_patch(capture, rect, a.factor)
 
 
-def make_blur_patch(capture: Capture, rect: QRect) -> QImage:
-    """Verpixelter Ausschnitt des Bildes unter `rect` (logische Koordinaten)."""
+def _physical_rect(capture: Capture, rect: QRect) -> QRect:
     s = capture.scale
-    physical = QRect(
+    return QRect(
         round(rect.x() * s),
         round(rect.y() * s),
         max(1, round(rect.width() * s)),
         max(1, round(rect.height() * s)),
-    ).intersected(capture.image.rect())
+    )
+
+
+def _blur_area(capture: Capture, rect: QRect) -> QRectF | None:
+    """Anteil von `rect`, der im Bild liegt (siehe `Annotation.patch_area`)."""
+    full = _physical_rect(capture, rect)
+    inside = full.intersected(capture.image.rect())
+    if inside == full:
+        return None
+    return QRectF(
+        (inside.x() - full.x()) / full.width(),
+        (inside.y() - full.y()) / full.height(),
+        inside.width() / full.width(),
+        inside.height() / full.height(),
+    )
+
+
+def make_blur_patch(capture: Capture, rect: QRect) -> QImage:
+    """Verpixelter Ausschnitt des Bildes unter `rect` (logische Koordinaten).
+
+    Nur der Teil im Bild; leer, wenn `rect` ganz außerhalb liegt.
+    """
+    physical = _physical_rect(capture, rect).intersected(capture.image.rect())
+    if physical.isEmpty():  # `copy` mit leerem Rechteck lieferte sonst das ganze Bild
+        return QImage()
     patch = capture.image.copy(physical)
     small = patch.scaled(
         max(1, patch.width() // BLUR_FACTOR),
